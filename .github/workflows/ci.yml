@@ -21,5 +21,26 @@ jobs:
         run: python anti.py selftest
       - name: App request guard and command whitelist
         run: python app.py --selftest
+      - name: Install browser helper
+        run: python -m pip install -r requirements.txt
+      - name: Random behavior and network regressions
+        run: python -m unittest discover -s tests -v
       - name: Browser channels compile
         run: python -m py_compile browse.py
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install test browser
+        run: |
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: App flow and SOCKS5 routing in Chromium
+        env:
+          INTEREST_BROWSER_TEST: "1"
+        run: python -m unittest discover -s tests -p test_browser_integration.py -v
