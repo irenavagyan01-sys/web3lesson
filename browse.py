@@ -3,8 +3,8 @@
 
     python3 browse.py google  "query"  [--fast]
     python3 browse.py youtube "query"  [--fast]
-    python3 browse.py chatgpt "prompt" [--fast]
     python3 browse.py claude  "prompt" [--fast]
+    python3 browse.py gemini  "prompt" [--fast]
 
 Runs in its own profile (~/.anti/profile), always visible. Login walls and bot
 checks stop the run: they are never solved, bypassed or retried through.
@@ -18,6 +18,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote_plus
+
+import nym
 
 from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
@@ -46,12 +48,6 @@ SEL = {
     "google_box": "textarea[name='q'], input[name='q']",
     "google_result": "#search a:has(h3)",
     "youtube_video": "a#video-title",
-    "chatgpt": {
-        "url": "https://chatgpt.com/",
-        "box": "#prompt-textarea",
-        "stop": "[data-testid='stop-button']",
-        "reply": "[data-message-author-role='assistant']",
-    },
     "gemini": {
         "url": "https://gemini.google.com/app",
         "box": "rich-textarea div[contenteditable='true'], div.ql-editor[contenteditable='true']",
@@ -66,7 +62,7 @@ SEL = {
     },
 }
 STOP = re.compile(
-    r"/sorry/|consent\.(google|youtube)|accounts\.google\.com|auth\.openai|/auth/|/login|"
+    r"/sorry/|consent\.(google|youtube)|accounts\.google\.com|/auth/|/login|"
     r"unusual traffic|verify you are human|just a moment",
     re.I,
 )
@@ -81,31 +77,36 @@ def pause(lo, hi, fast=False):
 
 
 @contextmanager
-def session(close_popups=True):
+def session(close_popups=True, network=None):
+    if network is None:
+        import anti
+        network = anti.network_config()
+    network = nym.config(network)
+    nym.check(network)  # fail before opening Chrome when the proxy is absent
+    options = nym.browser_options(network)
     PROFILE.mkdir(parents=True, exist_ok=True)
     for d in (PROFILE.parent, PROFILE):
-        d.chmod(0o700)  # holds Google/OpenAI/Anthropic cookies
+        d.chmod(0o700)
     acquire_lock()
-    for f in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
-        (PROFILE / f).unlink(missing_ok=True)  # stale after a crash; safe because the lock above proved no run is alive
-    with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(
-            str(PROFILE),
-            channel="chrome",
-            headless=False,
-            no_viewport=True,
-            accept_downloads=False,
-            args=["--disable-blink-features=AutomationControlled"],
-            ignore_default_args=["--enable-automation"],
-        )
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        if close_popups:
-            ctx.on("page", lambda p: p.close())
-        try:
-            yield page
-        finally:
-            ctx.close()
-            LOCK.unlink(missing_ok=True)
+    try:
+        for f in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+            (PROFILE / f).unlink(missing_ok=True)
+        with sync_playwright() as pw:
+            ctx = pw.chromium.launch_persistent_context(
+                str(PROFILE), channel="chrome", headless=False, no_viewport=True,
+                accept_downloads=False,
+                args=options.pop("args", []),
+                **options,
+            )
+            try:
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                if close_popups:
+                    ctx.on("page", lambda p: p.close())
+                yield page
+            finally:
+                ctx.close()
+    finally:
+        LOCK.unlink(missing_ok=True)
 
 
 def check(page):
@@ -203,7 +204,6 @@ def chat(page, name, text, fast=False):
 CHANNELS = {
     "google": google,
     "youtube": youtube,
-    "chatgpt": lambda page, text, fast=False: chat(page, "chatgpt", text, fast),
     "claude": lambda page, text, fast=False: chat(page, "claude", text, fast),
     "gemini": lambda page, text, fast=False: chat(page, "gemini", text, fast),
 }
@@ -215,7 +215,7 @@ def main():
     try:
         with session() as page:
             print(json.dumps(CHANNELS[args[0]](page, args[1], "--fast" in sys.argv), ensure_ascii=False, indent=1))
-    except (Challenge, Busy) as e:
+    except (Challenge, Busy, nym.NetworkError, ValueError) as e:
         sys.exit(f"{type(e).__name__.lower()}: {e}")
     return 0
 
